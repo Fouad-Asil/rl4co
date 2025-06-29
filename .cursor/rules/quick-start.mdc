@@ -1,0 +1,229 @@
+---
+description:
+globs:
+alwaysApply: false
+---
+# Quick Start Guide: Neural-Guided PSO Implementation
+
+## Immediate Action Items
+
+### 1. Create Directory Structure
+```bash
+# Create the neural-guided PSO module
+mkdir -p rl4co/models/zoo/neural_guided_pso
+touch rl4co/models/zoo/neural_guided_pso/__init__.py
+touch rl4co/models/zoo/neural_guided_pso/model.py
+touch rl4co/models/zoo/neural_guided_pso/policy.py
+touch rl4co/models/zoo/neural_guided_pso/particle_system.py
+```
+
+### 2. Create Configuration Files
+```bash
+# Create experiment configuration
+touch configs/experiment/routing/neural-guided-pso.yaml
+touch configs/model/neural-guided-pso.yaml
+```
+
+### 3. Register the Model
+Add to [rl4co/models/zoo/__init__.py](mdc:rl4co/models/zoo/__init__.py):
+```python
+from rl4co.models.zoo.neural_guided_pso.model import NeuralGuidedPSO
+from rl4co.models.zoo.neural_guided_pso.policy import NeuralGuidedPSOPolicy
+
+__all__ = [
+    # ... existing models
+    "NeuralGuidedPSO",
+    "NeuralGuidedPSOPolicy",
+]
+```
+
+## Step-by-Step Implementation
+
+### Step 1: Implement Particle System
+Create `rl4co/models/zoo/neural_guided_pso/particle_system.py`:
+
+```python
+import torch
+from tensordict import TensorDict
+
+class ParticleSystem:
+    """Discrete PSO with neural heatmap guidance"""
+    
+    def __init__(self, heatmap, n_particles=20, **kwargs):
+        self.heatmap = heatmap
+        self.n_particles = n_particles
+        self.w = kwargs.get('w', 0.7)
+        self.c1 = kwargs.get('c1', 1.5)
+        self.c2 = kwargs.get('c2', 1.5)
+        self.beta = kwargs.get('beta', 0.1)
+    
+    def run(self, td_initial, env, n_iterations, **kwargs):
+        # Initialize particles and run PSO
+        # Return best solutions and rewards
+        pass
+```
+
+### Step 2: Implement Policy
+Create `rl4co/models/zoo/neural_guided_pso/policy.py`:
+
+```python
+from rl4co.models.common.constructive.nonautoregressive import NonAutoregressivePolicy
+from rl4co.models.zoo.nargnn.encoder import NARGNNEncoder
+from .particle_system import ParticleSystem
+
+class NeuralGuidedPSOPolicy(NonAutoregressivePolicy):
+    def __init__(self, encoder=None, env_name="cvrp", **kwargs):
+        if encoder is None:
+            encoder = NARGNNEncoder(env_name=env_name, **kwargs)
+        super().__init__(encoder=encoder, env_name=env_name, **kwargs)
+        
+        # PSO-specific parameters
+        self.n_particles = kwargs.get('n_particles', {'train': 30, 'val': 30, 'test': 100})
+        self.n_iterations = kwargs.get('n_iterations', {'train': 1, 'val': 5, 'test': 10})
+        self.beta = kwargs.get('beta', 0.1)
+        self.pso_kwargs = kwargs.get('pso_kwargs', {})
+    
+    def forward(self, td_initial, env=None, phase="train", **kwargs):
+        if phase == "train":
+            return super().forward(td_initial, env, phase=phase, **kwargs)
+        else:
+            heatmap, _ = self.encoder(td_initial)
+            pso = ParticleSystem(heatmap, n_particles=self.n_particles[phase], 
+                               beta=self.beta, **self.pso_kwargs)
+            return pso.run(td_initial, env, self.n_iterations[phase], **kwargs)
+```
+
+### Step 3: Implement Model
+Create `rl4co/models/zoo/neural_guided_pso/model.py`:
+
+```python
+from rl4co.models.rl import REINFORCE
+from .policy import NeuralGuidedPSOPolicy
+
+class NeuralGuidedPSO(REINFORCE):
+    def __init__(self, env, policy=None, **kwargs):
+        if policy is None:
+            policy = NeuralGuidedPSOPolicy(env_name=env.name, **kwargs)
+        super().__init__(env, policy, **kwargs)
+```
+
+### Step 4: Create Configuration
+Create `configs/model/neural-guided-pso.yaml`:
+```yaml
+_target_: rl4co.models.zoo.neural_guided_pso.model.NeuralGuidedPSO
+```
+
+Create `configs/experiment/routing/neural-guided-pso.yaml`:
+```yaml
+defaults:
+  - override /model: neural-guided-pso.yaml
+  - override /env: cvrp.yaml
+  - override /callbacks: default.yaml
+  - override /trainer: default.yaml
+  - override /logger: wandb.yaml
+
+env:
+  generator_params:
+    num_loc: 50
+
+model:
+  batch_size: 20
+  optimizer_kwargs:
+    lr: 5e-4
+  policy_kwargs:
+    n_particles:
+      train: 30
+      val: 30
+      test: 100
+    n_iterations:
+      train: 1
+      val: 5
+      test: 10
+    beta: 0.1
+    pso_kwargs:
+      w: 0.7
+      c1: 1.5
+      c2: 1.5
+```
+
+## Quick Test Commands
+
+### 1. Test Basic Functionality
+```bash
+# Test on small CVRP instance
+python run.py experiment=routing/neural-guided-pso env=cvrp env.generator_params.num_loc=20
+```
+
+### 2. Compare with DeepACO
+```bash
+# Train DeepACO baseline
+python run.py experiment=routing/deepaco env=cvrp env.generator_params.num_loc=50
+
+# Train Neural-Guided PSO
+python run.py experiment=routing/neural-guided-pso env=cvrp env.generator_params.num_loc=50
+```
+
+### 3. Hyperparameter Tuning
+```bash
+# Test different neural guidance coefficients
+python run.py -m experiment=routing/neural-guided-pso \
+  model.policy_kwargs.beta=0.05,0.1,0.2
+```
+
+## Key Files to Reference
+
+### For Implementation
+- [rl4co/models/zoo/deepaco/](mdc:rl4co/models/zoo/deepaco/): DeepACO implementation pattern
+- [rl4co/models/zoo/nargnn/encoder.py](mdc:rl4co/models/zoo/nargnn/encoder.py): GAT encoder for heatmap
+- [rl4co/envs/routing/cvrp/env.py](mdc:rl4co/envs/routing/cvrp/env.py): CVRP environment
+- [configs/experiment/routing/deepaco.yaml](mdc:configs/experiment/routing/deepaco.yaml): Configuration pattern
+
+### For Testing
+- [tests/](mdc:tests/): Existing test patterns
+- [examples/](mdc:examples/): Example usage patterns
+- [run.py](mdc:run.py): Main training script
+
+## Success Metrics
+
+### Phase 1: Basic Implementation (Week 1)
+- [ ] Particle system runs without errors
+- [ ] Policy integrates with RL4CO training pipeline
+- [ ] Basic PSO algorithm works on simple instances
+
+### Phase 2: Neural Integration (Week 2)
+- [ ] Neural heatmap guides PSO velocities
+- [ ] Training converges on CVRP instances
+- [ ] Evaluation pipeline works correctly
+
+### Phase 3: Benchmarking (Week 3)
+- [ ] Compare against vanilla PSO baseline
+- [ ] Compare against DeepACO
+- [ ] Test on multiple problem sizes
+
+### Phase 4: Publication Ready (Week 4)
+- [ ] Comprehensive ablation studies
+- [ ] Statistical significance tests
+- [ ] Performance tables and figures
+- [ ] Documentation and code cleanup
+
+## Common Issues & Solutions
+
+### Issue 1: Import Errors
+**Solution**: Ensure proper registration in `__init__.py` files and correct import paths.
+
+### Issue 2: Configuration Errors
+**Solution**: Follow the exact pattern from DeepACO's configuration files.
+
+### Issue 3: Training Divergence
+**Solution**: Start with small β values (0.05-0.1) and gradually increase.
+
+### Issue 4: Memory Issues
+**Solution**: Reduce batch size or number of particles during development.
+
+## Next Steps After Implementation
+
+1. **Validate Novelty**: Ensure this is the first neural-guided PSO for routing
+2. **Comprehensive Testing**: Test on all target problem instances
+3. **Ablation Studies**: Demonstrate the contribution of neural guidance
+4. **Paper Writing**: Document the approach and results
+5. **Code Release**: Prepare code for open-source release

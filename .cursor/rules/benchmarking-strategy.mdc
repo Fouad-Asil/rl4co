@@ -1,0 +1,260 @@
+---
+description:
+globs:
+alwaysApply: false
+---
+# Benchmarking Strategy for Neural-Guided PSO
+
+## Comparison Baselines
+
+### 1. Vanilla PSO Baseline
+Implement a vanilla discrete PSO without neural guidance for fair comparison:
+
+```python
+# rl4co/models/zoo/vanilla_pso/
+class VanillaPSO(REINFORCE):
+    """Vanilla discrete PSO without neural guidance"""
+    
+    def __init__(self, env, policy=None, **kwargs):
+        if policy is None:
+            policy = VanillaPSOPolicy(env_name=env.name, **kwargs)
+        super().__init__(env, policy, **kwargs)
+```
+
+### 2. DeepACO Baseline
+Use existing DeepACO implementation from [rl4co/models/zoo/deepaco/](mdc:rl4co/models/zoo/deepaco/):
+
+```bash
+# Train DeepACO baseline
+python run.py experiment=routing/deepaco env=cvrp env.generator_params.num_loc=50
+```
+
+### 3. Autoregressive Baselines
+Compare against RL4CO's autoregressive methods:
+
+```bash
+# Attention Model (AM)
+python run.py experiment=routing/am env=cvrp env.generator_params.num_loc=50
+
+# POMO
+python run.py experiment=routing/pomo env=cvrp env.generator_params.num_loc=50
+
+# AM-PPO
+python run.py experiment=routing/am-ppo env=cvrp env.generator_params.num_loc=50
+```
+
+## Problem Instances
+
+### 1. CVRP Instances
+Test on multiple problem sizes as specified in [configs/env/](mdc:configs/env/):
+
+```yaml
+# configs/experiment/routing/neural-guided-pso-cvrp20.yaml
+env:
+  generator_params:
+    num_loc: 20
+
+# configs/experiment/routing/neural-guided-pso-cvrp50.yaml
+env:
+  generator_params:
+    num_loc: 50
+
+# configs/experiment/routing/neural-guided-pso-cvrp100.yaml
+env:
+  generator_params:
+    num_loc: 100
+```
+
+### 2. VRPTW Instances
+Test on VRPTW using [rl4co/envs/routing/cvrptw/](mdc:rl4co/envs/routing/cvrptw/):
+
+```yaml
+# configs/experiment/routing/neural-guided-pso-cvrptw.yaml
+defaults:
+  - override /env: cvrptw.yaml
+```
+
+## Evaluation Metrics
+
+### 1. Performance Metrics
+Track the same metrics as DeepACO from [configs/experiment/routing/deepaco.yaml](mdc:configs/experiment/routing/deepaco.yaml):
+
+```yaml
+model:
+  metrics:
+    test:
+      - reward_000  # Initial solution
+      - reward_002  # After 3 iterations
+      - reward_009  # Final solution (after 10 iterations)
+```
+
+### 2. Convergence Analysis
+Monitor convergence across iterations:
+
+```python
+# In ParticleSystem.run()
+iteration_rewards = []
+for iteration in range(n_iterations):
+    # ... PSO iteration
+    iteration_rewards.append(gbest_rewards.mean().item())
+    
+# Log convergence metrics
+self.log("convergence/reward_iter_{:03d}".format(iteration), iteration_rewards[-1])
+```
+
+### 3. Ablation Studies
+Test different neural guidance coefficients:
+
+```yaml
+# configs/experiment/routing/neural-guided-pso-ablations.yaml
+model:
+  policy_kwargs:
+    beta: 0.0  # No neural guidance (vanilla PSO)
+    # beta: 0.05  # Low neural guidance
+    # beta: 0.1   # Medium neural guidance
+    # beta: 0.2   # High neural guidance
+```
+
+## Training Configuration
+
+### 1. Identical Budgets
+Ensure fair comparison by using identical computational budgets:
+
+```yaml
+# configs/experiment/routing/neural-guided-pso.yaml
+model:
+  batch_size: 20
+  val_batch_size: 20
+  test_batch_size: 20
+  train_data_size: 400
+  val_data_size: 20
+  test_data_size: 100
+  
+  policy_kwargs:
+    n_particles:
+      train: 30
+      val: 30
+      test: 100  # Same as DeepACO's n_ants
+    n_iterations:
+      train: 1
+      val: 5
+      test: 10   # Same as DeepACO's n_iterations
+```
+
+### 2. Hyperparameter Tuning
+Use the same hyperparameter search space as DeepACO:
+
+```yaml
+# Hyperparameter sweep
+python run.py -m experiment=routing/neural-guided-pso \
+  model.policy_kwargs.beta=0.05,0.1,0.2 \
+  model.policy_kwargs.pso_kwargs.w=0.5,0.7,0.9 \
+  model.policy_kwargs.pso_kwargs.c1=1.0,1.5,2.0 \
+  model.policy_kwargs.pso_kwargs.c2=1.0,1.5,2.0
+```
+
+## Results Analysis
+
+### 1. Statistical Significance
+Use proper statistical tests for comparison:
+
+```python
+# In evaluation script
+from scipy import stats
+
+def compare_methods(results_dict):
+    """Compare methods using statistical tests"""
+    methods = list(results_dict.keys())
+    
+    for i, method1 in enumerate(methods):
+        for method2 in methods[i+1:]:
+            # Perform t-test
+            t_stat, p_value = stats.ttest_ind(
+                results_dict[method1], 
+                results_dict[method2]
+            )
+            print(f"{method1} vs {method2}: p={p_value:.4f}")
+```
+
+### 2. Performance Tables
+Generate comparison tables:
+
+```python
+def generate_results_table(results_dict):
+    """Generate LaTeX table for paper"""
+    table = "\\begin{table}[h]\n\\centering\n"
+    table += "\\begin{tabular}{l|ccc}\n"
+    table += "Method & CVRP-20 & CVRP-50 & CVRP-100 \\\\\n"
+    table += "\\hline\n"
+    
+    for method, results in results_dict.items():
+        table += f"{method} & {results['cvrp20']:.2f} & {results['cvrp50']:.2f} & {results['cvrp100']:.2f} \\\\\n"
+    
+    table += "\\end{tabular}\n\\end{table}"
+    return table
+```
+
+## Novelty Validation
+
+### 1. First Neural-Guided PSO
+Document that this is the first neural-guided PSO for combinatorial routing:
+
+```python
+# Literature review validation
+def validate_novelty():
+    """Validate that this is the first neural-guided PSO for routing"""
+    novelty_points = [
+        "First integration of learned heatmaps with discrete PSO",
+        "Novel velocity update mechanism with neural guidance",
+        "First application to CVRP and VRPTW problems",
+        "Comparison against state-of-the-art methods"
+    ]
+    return novelty_points
+```
+
+### 2. Ablation Studies
+Demonstrate the contribution of neural guidance:
+
+```yaml
+# configs/experiment/routing/neural-guided-pso-ablations.yaml
+# Test different components
+model:
+  policy_kwargs:
+    # Full model
+    beta: 0.1
+    use_neural_guidance: True
+    
+    # Ablations
+    # beta: 0.0  # No neural guidance
+    # use_neural_guidance: False  # Disable neural guidance
+    # use_velocity_memory: False  # No velocity memory
+```
+
+## Publication-Ready Results
+
+### 1. Comprehensive Comparison
+Compare against all relevant baselines:
+- Vanilla PSO (our implementation)
+- DeepACO (existing in RL4CO)
+- Attention Model (AM)
+- POMO
+- AM-PPO
+
+### 2. Problem Coverage
+Test on multiple problem types:
+- CVRP (20, 50, 100 nodes)
+- VRPTW
+- TSP (for validation)
+
+### 3. Robustness Analysis
+Test robustness across:
+- Different random seeds
+- Different problem instances
+- Different hyperparameter settings
+
+### 4. Computational Efficiency
+Compare:
+- Training time
+- Inference time
+- Memory usage
+- Convergence speed

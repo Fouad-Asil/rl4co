@@ -1,0 +1,153 @@
+---
+description:
+globs:
+alwaysApply: false
+---
+# Neural-Guided PSO Implementation Guide
+
+## Implementation Strategy
+
+### 1. Model Architecture Pattern
+Follow the existing model zoo pattern from [rl4co/models/zoo/deepaco/](mdc:rl4co/models/zoo/deepaco/):
+
+```python
+# rl4co/models/zoo/neural_guided_pso/model.py
+class NeuralGuidedPSO(REINFORCE):
+    """Neural-Guided Particle Swarm Optimization for routing problems"""
+    
+    def __init__(self, env, policy=None, **kwargs):
+        if policy is None:
+            policy = NeuralGuidedPSOPolicy(env_name=env.name, **kwargs)
+        super().__init__(env, policy, **kwargs)
+```
+
+### 2. Policy Implementation
+Reference [rl4co/models/zoo/deepaco/policy.py](mdc:rl4co/models/zoo/deepaco/policy.py) for the policy pattern:
+
+```python
+# rl4co/models/zoo/neural_guided_pso/policy.py
+class NeuralGuidedPSOPolicy(NonAutoregressivePolicy):
+    """PSO policy with neural heatmap guidance"""
+    
+    def __init__(self, encoder=None, env_name="cvrp", **kwargs):
+        if encoder is None:
+            # Reuse DeepACO's GAT encoder for heatmap generation
+            encoder = NARGNNEncoder(env_name=env_name, **kwargs)
+        super().__init__(encoder=encoder, env_name=env_name, **kwargs)
+```
+
+### 3. PSO Algorithm Integration
+Create a particle system similar to DeepACO's ant system in [rl4co/models/zoo/deepaco/antsystem.py](mdc:rl4co/models/zoo/deepaco/antsystem.py):
+
+```python
+# rl4co/models/zoo/neural_guided_pso/particle_system.py
+class ParticleSystem:
+    """Discrete PSO with neural heatmap guidance"""
+    
+    def __init__(self, heatmap, n_particles=20, **kwargs):
+        self.heatmap = heatmap  # Neural guidance heatmap
+        self.n_particles = n_particles
+        
+    def run(self, td_initial, env, n_iterations, **kwargs):
+        # PSO main loop with neural guidance
+        # v = w*v + c1*r1*(pbest-x) + c2*r2*(gbest-x) + β*HeatMap
+```
+
+### 4. Configuration Pattern
+Follow the DeepACO config pattern from [configs/experiment/routing/deepaco.yaml](mdc:configs/experiment/routing/deepaco.yaml):
+
+```yaml
+# configs/experiment/routing/neural-guided-pso.yaml
+defaults:
+  - override /model: neural-guided-pso.yaml
+  - override /env: cvrp.yaml
+  - override /callbacks: default.yaml
+  - override /trainer: default.yaml
+  - override /logger: wandb.yaml
+
+model:
+  batch_size: 20
+  optimizer_kwargs:
+    lr: 5e-4
+  policy_kwargs:
+    n_particles:
+      train: 30
+      val: 30
+      test: 100
+    n_iterations:
+      train: 1
+      val: 5
+      test: 10
+    beta: 0.1  # Neural guidance coefficient
+    pso_kwargs:
+      w: 0.7  # Inertia weight
+      c1: 1.5  # Cognitive coefficient
+      c2: 1.5  # Social coefficient
+```
+
+## Key Integration Points
+
+### 1. Environment Integration
+- Use CVRP environment from [rl4co/envs/routing/cvrp/env.py](mdc:rl4co/envs/routing/cvrp/env.py)
+- Support VRPTW from [rl4co/envs/routing/cvrptw/](mdc:rl4co/envs/routing/cvrptw/)
+- Leverage existing action masking and reward computation
+
+### 2. Encoder Reuse
+- Port DeepACO's GAT encoder from [rl4co/models/zoo/nargnn/encoder.py](mdc:rl4co/models/zoo/nargnn/encoder.py)
+- Use the same heatmap generation mechanism
+- Maintain compatibility with existing non-autoregressive policy base
+
+### 3. Training Pipeline
+- Use RL4CO's training infrastructure from [rl4co/utils/trainer.py](mdc:rl4co/utils/trainer.py)
+- Leverage PPO training from [rl4co/models/rl/ppo/](mdc:rl4co/models/rl/ppo/)
+- Use existing evaluation pipeline from [rl4co/tasks/eval.py](mdc:rl4co/tasks/eval.py)
+
+### 4. Decoding Strategy
+- Implement discrete PSO decoding in the policy's forward method
+- Support both training (single iteration) and evaluation (multiple iterations)
+- Handle batch processing similar to DeepACO's ant system
+
+## Implementation Steps
+
+### Phase 1: Core PSO Implementation
+1. Create `rl4co/models/zoo/neural_guided_pso/` directory
+2. Implement `ParticleSystem` class with discrete PSO logic
+3. Add neural guidance term to velocity updates
+4. Test on simple TSP instances
+
+### Phase 2: Policy Integration
+1. Create `NeuralGuidedPSOPolicy` inheriting from `NonAutoregressivePolicy`
+2. Integrate DeepACO's GAT encoder for heatmap generation
+3. Implement PSO decoding in forward method
+4. Add configuration files
+
+### Phase 3: Model Integration
+1. Create `NeuralGuidedPSO` model inheriting from `REINFORCE`
+2. Integrate with RL4CO training pipeline
+3. Add proper logging and metrics
+4. Test on CVRP instances
+
+### Phase 4: Benchmarking
+1. Compare against vanilla PSO baseline
+2. Compare against DeepACO on same instances
+3. Compare against autoregressive methods (AM, POMO)
+4. Test on CVRP 20/50/100 and VRPTW
+
+## Code Patterns to Follow
+
+### Model Registration
+Add to [rl4co/models/zoo/__init__.py](mdc:rl4co/models/zoo/__init__.py):
+```python
+from rl4co.models.zoo.neural_guided_pso.model import NeuralGuidedPSO
+from rl4co.models.zoo.neural_guided_pso.policy import NeuralGuidedPSOPolicy
+```
+
+### Configuration Registration
+Add to [configs/model/](mdc:configs/model/):
+```yaml
+# configs/model/neural-guided-pso.yaml
+_target_: rl4co.models.zoo.neural_guided_pso.model.NeuralGuidedPSO
+```
+
+### Environment Support
+Ensure compatibility with existing environments in [rl4co/envs/routing/](mdc:rl4co/envs/routing/) by following the same interface patterns.

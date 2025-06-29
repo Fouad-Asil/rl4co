@@ -1,0 +1,204 @@
+---
+description:
+globs:
+alwaysApply: false
+---
+# DeepACO Integration Guide for Neural-Guided PSO
+
+## DeepACO Components to Reuse
+
+### 1. GAT Encoder Architecture
+Reference [rl4co/models/zoo/nargnn/encoder.py](mdc:rl4co/models/zoo/nargnn/encoder.py) for the heatmap generation:
+
+```python
+from rl4co.models.zoo.nargnn.encoder import NARGNNEncoder
+
+# In NeuralGuidedPSOPolicy.__init__()
+if encoder is None:
+    encoder = NARGNNEncoder(
+        env_name=env_name,
+        embedding_dim=128,
+        num_encoder_layers=3,
+        num_heads=8,
+        **encoder_kwargs
+    )
+```
+
+### 2. Heatmap Generation Pattern
+Follow the heatmap generation from [rl4co/models/zoo/deepaco/policy.py](mdc:rl4co/models/zoo/deepaco/policy.py):
+
+```python
+def forward(self, td_initial, env=None, phase="train", **kwargs):
+    if phase == "train":
+        # Training: use constructive policy
+        return super().forward(td_initial, env, phase=phase, **kwargs)
+    else:
+        # Evaluation: generate heatmap and run PSO
+        heatmap, _ = self.encoder(td_initial)
+        heatmap /= self.temperature  # Apply temperature scaling
+        
+        # Apply top-k filtering if needed
+        if self.top_k > 0:
+            heatmap = modify_logits_for_top_k_filtering(heatmap, self.top_k)
+        
+        # Run PSO with neural guidance
+        pso = ParticleSystem(heatmap, n_particles=self.n_particles[phase], **self.pso_kwargs)
+        return pso.run(td_initial, env, self.n_iterations[phase], **kwargs)
+```
+
+### 3. Ant System Pattern for PSO
+Adapt the ant system structure from [rl4co/models/zoo/deepaco/antsystem.py](mdc:rl4co/models/zoo/deepaco/antsystem.py):
+
+```python
+class ParticleSystem:
+    """Discrete PSO with neural heatmap guidance"""
+    
+    def __init__(self, heatmap, n_particles=20, **kwargs):
+        self.heatmap = heatmap
+        self.n_particles = n_particles
+        self.w = kwargs.get('w', 0.7)  # Inertia weight
+        self.c1 = kwargs.get('c1', 1.5)  # Cognitive coefficient
+        self.c2 = kwargs.get('c2', 1.5)  # Social coefficient
+        self.beta = kwargs.get('beta', 0.1)  # Neural guidance coefficient
+    
+    def run(self, td_initial, env, n_iterations, **kwargs):
+        # Initialize particles similar to ant initialization
+        batch_size = td_initial.shape[0]
+        n_nodes = td_initial["locs"].shape[-2]
+        
+        # Initialize particle positions (solutions)
+        particles = self.initialize_particles(batch_size, n_nodes)
+        velocities = self.initialize_velocities(batch_size, n_nodes)
+        
+        # Initialize personal and global best
+        pbest = particles.clone()
+        pbest_rewards = self.evaluate_solutions(td_initial, env, particles)
+        gbest_idx = pbest_rewards.argmax(dim=1)
+        gbest = particles[torch.arange(batch_size), gbest_idx]
+        
+        # Main PSO loop
+        for iteration in range(n_iterations):
+            # Update velocities with neural guidance
+            velocities = self.update_velocities(velocities, particles, pbest, gbest)
+            
+            # Update positions
+            particles = self.update_positions(particles, velocities)
+            
+            # Evaluate new solutions
+            rewards = self.evaluate_solutions(td_initial, env, particles)
+            
+            # Update personal and global best
+            pbest, pbest_rewards = self.update_pbest(particles, rewards, pbest, pbest_rewards)
+            gbest, gbest_rewards = self.update_gbest(particles, rewards, gbest)
+        
+        return gbest, gbest_rewards
+```
+
+### 4. Configuration Reuse
+Adapt DeepACO's configuration from [configs/experiment/routing/deepaco.yaml](mdc:configs/experiment/routing/deepaco.yaml):
+
+```yaml
+# configs/experiment/routing/neural-guided-pso.yaml
+model:
+  batch_size: 20
+  optimizer_kwargs:
+    lr: 5e-4
+  policy_kwargs:
+    # Reuse DeepACO's encoder parameters
+    embedding_dim: 128
+    num_encoder_layers: 3
+    num_heads: 8
+    k_sparse: 5
+    
+    # PSO-specific parameters
+    n_particles:
+      train: 30
+      val: 30
+      test: 100
+    n_iterations:
+      train: 1
+      val: 5
+      test: 10
+    beta: 0.1  # Neural guidance coefficient
+    pso_kwargs:
+      w: 0.7
+      c1: 1.5
+      c2: 1.5
+```
+
+## Key Differences from DeepACO
+
+### 1. Algorithm Replacement
+- **DeepACO**: Uses Ant Colony Optimization with pheromone trails
+- **Neural-Guided PSO**: Uses Particle Swarm Optimization with neural guidance
+
+### 2. Velocity Update Mechanism
+```python
+def update_velocities(self, velocities, positions, pbest, gbest):
+    r1, r2 = torch.rand_like(velocities), torch.rand_like(velocities)
+    
+    # Standard PSO terms
+    cognitive = self.c1 * r1 * (pbest - positions)
+    social = self.c2 * r2 * (gbest - positions)
+    
+    # Neural guidance term (novel contribution)
+    neural_guidance = self.beta * self.heatmap
+    
+    # Combined velocity update
+    new_velocities = self.w * velocities + cognitive + social + neural_guidance
+    return new_velocities
+```
+
+### 3. Position Update
+```python
+def update_positions(self, positions, velocities):
+    # Convert continuous velocities to discrete position updates
+    # Use velocity magnitude to determine swap probabilities
+    swap_probs = torch.sigmoid(velocities)
+    
+    # Perform probabilistic swaps based on velocity guidance
+    new_positions = self.apply_velocity_guided_swaps(positions, swap_probs)
+    return new_positions
+```
+
+## Integration Points
+
+### 1. Encoder Reuse
+- Use the same GAT encoder from DeepACO
+- Maintain the same heatmap generation process
+- Keep temperature scaling and filtering mechanisms
+
+### 2. Environment Compatibility
+- Use the same environment interfaces as DeepACO
+- Maintain compatibility with action masking
+- Use the same reward computation
+
+### 3. Training Pipeline
+- Use the same REINFORCE base class
+- Maintain the same training loop structure
+- Use the same evaluation metrics
+
+### 4. Configuration System
+- Follow the same Hydra configuration pattern
+- Use the same parameter organization
+- Maintain the same logging structure
+
+## Novel Contributions
+
+### 1. Neural Guidance Term
+The key novelty is the addition of the neural guidance term in velocity updates:
+```python
+neural_guidance = self.beta * self.heatmap
+```
+
+### 2. Discrete PSO Adaptation
+Adapt continuous PSO to discrete routing problems:
+- Convert continuous velocities to discrete swap operations
+- Use velocity magnitude to determine swap probabilities
+- Maintain solution validity through constraint handling
+
+### 3. Hybrid Approach
+Combine the strengths of:
+- **PSO**: Global search and swarm intelligence
+- **Neural Networks**: Learned problem structure via heatmaps
+- **DeepACO's Architecture**: Proven GAT encoder for routing problems

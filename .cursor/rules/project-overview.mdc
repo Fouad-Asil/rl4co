@@ -1,0 +1,70 @@
+---
+description: 
+globs: 
+alwaysApply: false
+---
+# RL4CO Framework Overview & Neural-Guided PSO Implementation
+
+## Project Structure
+RL4CO is a comprehensive Reinforcement Learning for Combinatorial Optimization benchmark built on:
+- **TorchRL**: Official PyTorch RL framework with vectorized environments
+- **PyTorch Lightning**: High-performance AI research wrapper
+- **Hydra**: Configuration management system
+- **TensorDict**: Heterogeneous data handling
+
+## Core Architecture
+
+### Entry Points
+- [run.py](mdc:run.py): Main training script with Hydra configuration
+- [rl4co/__init__.py](mdc:rl4co/__init__.py): Package initialization
+- [configs/main.yaml](mdc:configs/main.yaml): Default configuration
+
+### Key Components
+
+#### Environments ([rl4co/envs/](mdc:rl4co/envs))
+- **Routing Problems**: TSP, CVRP, VRPTW, etc. in [rl4co/envs/routing/](mdc:rl4co/envs/routing)
+- **Scheduling Problems**: JSSP, FJSP, etc. in [rl4co/envs/scheduling/](mdc:rl4co/envs/scheduling)
+- **Graph Problems**: MCP, FLP in [rl4co/envs/graph/](mdc:rl4co/envs/graph)
+- **EDA Problems**: DPP, MDPP in [rl4co/envs/eda/](mdc:rl4co/envs/eda)
+
+#### Models ([rl4co/models/](mdc:rl4co/models))
+- **Zoo**: Pre-implemented algorithms in [rl4co/models/zoo/](mdc:rl4co/models/zoo)
+- **RL**: Reinforcement learning algorithms in [rl4co/models/rl/](mdc:rl4co/models/rl)
+- **Common**: Shared components in [rl4co/models/common/](mdc:rl4co/models/common)
+
+#### Configuration ([configs/](mdc:configs))
+- **Experiments**: Algorithm-specific configs in [configs/experiment/](mdc:configs/experiment)
+- **Models**: Model configurations in [configs/model/](mdc:configs/model)
+- **Environments**: Environment configs in [configs/env/](mdc:configs/env)
+
+## Neural-Guided PSO Implementation Plan
+
+### 1. Core Implementation
+Create a new Neural-Guided PSO module that integrates:
+- **PSO Algorithm**: Discrete particle swarm optimization for routing
+- **Neural Heatmap**: GAT-based heatmap from DeepACO's architecture
+- **Velocity Guidance**: β·HeatMap term to bias PSO velocities
+
+### 2. Integration Points
+- **Model Zoo**: Add `neural_guided_pso` to [rl4co/models/zoo/](mdc:rl4co/models/zoo)
+- **Configuration**: Create configs in [configs/experiment/routing/](mdc:configs/experiment/routing)
+- **Environments**: Target CVRP 20/50/100 and VRPTW in [rl4co/envs/routing/](mdc:rl4co/envs/routing)
+
+### 3. Key Files to Create/Modify
+- `rl4co/models/zoo/neural_guided_pso/model.py`: Main PSO model
+- `rl4co/models/zoo/neural_guided_pso/policy.py`: PSO policy with neural guidance
+- `rl4co/models/zoo/neural_guided_pso/particle_system.py`: PSO algorithm implementation
+- `configs/experiment/routing/neural-guided-pso.yaml`: Configuration
+- `configs/model/neural-guided-pso.yaml`: Model config
+
+### 4. Reuse Existing Components
+- **DeepACO's GAT**: Port heatmap head from [rl4co/models/zoo/deepaco/](mdc:rl4co/models/zoo/deepaco)
+- **CVRP Environment**: Use [rl4co/envs/routing/cvrp/](mdc:rl4co/envs/routing/cvrp)
+- **Training Pipeline**: Leverage existing RL4CO training infrastructure
+- **Evaluation**: Use RL4CO's evaluation pipeline in [rl4co/tasks/](mdc:rl4co/tasks)
+
+### 5. Novelty Points
+- First neural-guided PSO for combinatorial routing
+- Integration of learned heatmaps with discrete PSO
+- Novel velocity update mechanism: `v = w*v + c1*r1*(pbest-x) + c2*r2*(gbest-x) + β*HeatMap`
+- Comparison against vanilla PSO, DeepACO, and autoregressive methods

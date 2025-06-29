@@ -1,0 +1,2 @@
+method,description,problem,num_locations,test_instances,avg_cost,std_cost,min_cost,max_cost,runtime_seconds,runtime_per_instance,success
+neural-guided-pso,Neural Guided Particle Swarm Optimization,CVRP50,50,5,,,,,,,False

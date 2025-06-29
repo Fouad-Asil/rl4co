@@ -1,0 +1,93 @@
+# Neural-Guided PSO for TSP
+# Configuration for TSP instances to compare with DeepACO
+
+# @package _global_
+
+defaults:
+  - override /model: neural-guided-pso.yaml
+  - override /env: tsp.yaml
+  - override /callbacks: default.yaml
+  - override /trainer: default.yaml
+  - override /logger: wandb.yaml
+
+env:
+  generator_params:
+    num_loc: 50
+
+logger:
+  wandb:
+    project: "rl4co"
+    tags: ["neural-guided-pso", "${env.name}"]
+    group: ${env.name}${env.generator_params.num_loc}
+    name: neural-guided-pso-${env.name}${env.generator_params.num_loc}
+
+model:
+  batch_size: 20
+  val_batch_size: 20
+  test_batch_size: 20
+  train_data_size: 400
+  val_data_size: 20
+  test_data_size: 100
+  optimizer: "AdamW"
+  optimizer_kwargs:
+    lr: 5e-4
+    weight_decay: 0
+  lr_scheduler:
+    "CosineAnnealingLR"
+  lr_scheduler_kwargs:
+    T_max: 50
+    eta_min: 1e-5
+  metrics:
+    test:
+      - reward_000
+      - reward_005
+      - reward_019  # since n_iterations["test"] = 20
+  train_with_local_search: False
+  ls_reward_aug_W: 0.95
+
+  policy_kwargs:
+    # Encoder parameters (reuse DeepACO's GAT architecture)
+    embed_dim: 128
+    num_layers_graph_encoder: 3
+    num_layers_heatmap_generator: 5
+    k_sparse: 5
+    
+    # PSO parameters
+    beta: 0.1  # Neural guidance coefficient (key innovation)
+    w: 0.7     # Inertia weight  
+    c1: 1.5    # Cognitive coefficient (personal best attraction)
+    c2: 1.5    # Social coefficient (global best attraction)
+    
+    # TSP-specific settings
+    multistart: true
+    
+    # Number of particles per phase (adjusted for TSP)
+    n_particles:
+      train: 20
+      val: 30
+      test: 50
+    
+    # Number of PSO iterations per phase (more for TSP)
+    n_iterations:
+      train: 1   # Single iteration during training for efficiency
+      val: 10    # More iterations for better solutions during validation
+      test: 20   # Maximum iterations for final evaluation
+    
+    temperature: 1.0
+    top_p: 0.0
+    top_k: 0 
+    start_node: null
+
+    pso_kwargs:
+      use_local_search: False
+      use_nls: false
+      n_perturbations: 1
+
+trainer:
+  max_epochs: 50
+  gradient_clip_val: 3.0
+  precision: "bf16-mixed"
+  devices:
+    - 0
+
+seed: 1234 

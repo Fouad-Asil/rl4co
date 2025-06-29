@@ -1,0 +1,224 @@
+---
+description:
+globs:
+alwaysApply: false
+---
+# RL4CO Code Patterns & Conventions
+
+## Model Zoo Structure Pattern
+
+### Directory Structure
+Follow the pattern established in [rl4co/models/zoo/deepaco/](mdc:rl4co/models/zoo/deepaco/):
+```
+rl4co/models/zoo/neural_guided_pso/
+├── __init__.py          # Export main classes
+├── model.py             # Main model class inheriting from REINFORCE
+├── policy.py            # Policy class inheriting from NonAutoregressivePolicy
+└── particle_system.py   # PSO algorithm implementation
+```
+
+### Class Inheritance Pattern
+Reference [rl4co/models/zoo/deepaco/model.py](mdc:rl4co/models/zoo/deepaco/model.py):
+
+```python
+from rl4co.models.rl import REINFORCE
+from rl4co.models.zoo.neural_guided_pso.policy import NeuralGuidedPSOPolicy
+
+class NeuralGuidedPSO(REINFORCE):
+    """Neural-Guided Particle Swarm Optimization"""
+    
+    def __init__(self, env, policy=None, **kwargs):
+        if policy is None:
+            policy = NeuralGuidedPSOPolicy(env_name=env.name, **kwargs)
+        super().__init__(env, policy, **kwargs)
+```
+
+## Policy Implementation Pattern
+
+### Base Class Inheritance
+Follow the pattern from [rl4co/models/zoo/deepaco/policy.py](mdc:rl4co/models/zoo/deepaco/policy.py):
+
+```python
+from rl4co.models.common.constructive.nonautoregressive import NonAutoregressivePolicy
+from rl4co.models.zoo.nargnn.encoder import NARGNNEncoder
+
+class NeuralGuidedPSOPolicy(NonAutoregressivePolicy):
+    """PSO policy with neural heatmap guidance"""
+    
+    def __init__(self, encoder=None, env_name="cvrp", **kwargs):
+        if encoder is None:
+            encoder = NARGNNEncoder(env_name=env_name, **kwargs)
+        super().__init__(encoder=encoder, env_name=env_name, **kwargs)
+```
+
+### Forward Method Pattern
+Reference the forward method structure from DeepACO:
+
+```python
+def forward(self, td_initial, env=None, phase="train", **kwargs):
+    if phase == "train":
+        # Training: use constructive policy
+        return super().forward(td_initial, env, phase=phase, **kwargs)
+    else:
+        # Evaluation: run PSO with neural guidance
+        heatmap, _ = self.encoder(td_initial)
+        pso = ParticleSystem(heatmap, **self.pso_kwargs)
+        return pso.run(td_initial, env, self.n_iterations[phase])
+```
+
+## Configuration Pattern
+
+### Experiment Configuration
+Follow the pattern from [configs/experiment/routing/deepaco.yaml](mdc:configs/experiment/routing/deepaco.yaml):
+
+```yaml
+# configs/experiment/routing/neural-guided-pso.yaml
+defaults:
+  - override /model: neural-guided-pso.yaml
+  - override /env: cvrp.yaml
+  - override /callbacks: default.yaml
+  - override /trainer: default.yaml
+  - override /logger: wandb.yaml
+
+env:
+  generator_params:
+    num_loc: 50
+
+model:
+  batch_size: 20
+  optimizer_kwargs:
+    lr: 5e-4
+  policy_kwargs:
+    n_particles:
+      train: 30
+      val: 30
+      test: 100
+    n_iterations:
+      train: 1
+      val: 5
+      test: 10
+    beta: 0.1
+    pso_kwargs:
+      w: 0.7
+      c1: 1.5
+      c2: 1.5
+```
+
+### Model Configuration
+Create [configs/model/neural-guided-pso.yaml](mdc:configs/model/neural-guided-pso.yaml):
+
+```yaml
+_target_: rl4co.models.zoo.neural_guided_pso.model.NeuralGuidedPSO
+```
+
+## Environment Integration Pattern
+
+### Action Masking
+Use the action masking pattern from [rl4co/envs/routing/cvrp/env.py](mdc:rl4co/envs/routing/cvrp/env.py):
+
+```python
+def get_action_mask(self, td):
+    # Follow existing action masking logic
+    mask = self.env.get_action_mask(td)
+    return mask
+```
+
+### Reward Computation
+Use the reward computation pattern:
+
+```python
+def _get_reward(self, td, actions):
+    # Use existing reward computation from environment
+    return self.env._get_reward(td, actions)
+```
+
+## Training Integration Pattern
+
+### Model Registration
+Add to [rl4co/models/zoo/__init__.py](mdc:rl4co/models/zoo/__init__.py):
+
+```python
+from rl4co.models.zoo.neural_guided_pso.model import NeuralGuidedPSO
+from rl4co.models.zoo.neural_guided_pso.policy import NeuralGuidedPSOPolicy
+
+__all__ = [
+    # ... existing models
+    "NeuralGuidedPSO",
+    "NeuralGuidedPSOPolicy",
+]
+```
+
+### Training Script Usage
+Follow the pattern from [run.py](mdc:run.py):
+
+```bash
+# Train Neural-Guided PSO on CVRP
+python run.py experiment=routing/neural-guided-pso env=cvrp env.generator_params.num_loc=50
+
+# Train on different problem sizes
+python run.py experiment=routing/neural-guided-pso env=cvrp env.generator_params.num_loc=20
+python run.py experiment=routing/neural-guided-pso env=cvrp env.generator_params.num_loc=100
+```
+
+## PSO Algorithm Pattern
+
+### Particle System Structure
+Follow the ant system pattern from [rl4co/models/zoo/deepaco/antsystem.py](mdc:rl4co/models/zoo/deepaco/antsystem.py):
+
+```python
+class ParticleSystem:
+    def __init__(self, heatmap, n_particles=20, **kwargs):
+        self.heatmap = heatmap
+        self.n_particles = n_particles
+        self.w = kwargs.get('w', 0.7)  # Inertia weight
+        self.c1 = kwargs.get('c1', 1.5)  # Cognitive coefficient
+        self.c2 = kwargs.get('c2', 1.5)  # Social coefficient
+        self.beta = kwargs.get('beta', 0.1)  # Neural guidance coefficient
+    
+    def run(self, td_initial, env, n_iterations, **kwargs):
+        # Initialize particles
+        # Main PSO loop with neural guidance
+        # Return best solutions and rewards
+```
+
+### Velocity Update with Neural Guidance
+Implement the novel velocity update mechanism:
+
+```python
+def update_velocity(self, velocity, position, pbest, gbest, heatmap):
+    r1, r2 = torch.rand_like(velocity), torch.rand_like(velocity)
+    
+    # Standard PSO terms
+    cognitive = self.c1 * r1 * (pbest - position)
+    social = self.c2 * r2 * (gbest - position)
+    
+    # Neural guidance term
+    neural_guidance = self.beta * heatmap
+    
+    # Combined velocity update
+    new_velocity = self.w * velocity + cognitive + social + neural_guidance
+    return new_velocity
+```
+
+## Testing Pattern
+
+### Unit Tests
+Follow the testing pattern from [tests/](mdc:tests/):
+
+```python
+# tests/test_neural_guided_pso.py
+def test_neural_guided_pso_model():
+    # Test model initialization
+    # Test forward pass
+    # Test training step
+```
+
+### Integration Tests
+Test with existing environments:
+
+```python
+def test_cvrp_integration():
+    # Test CVRP environment integration
+    # Test action masking
+    # Test reward computation
+```
