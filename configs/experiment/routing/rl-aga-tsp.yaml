@@ -1,0 +1,54 @@
+# @package _global_
+
+# To run this experiment:
+# python run.py experiment=routing/rl-aga-tsp
+
+defaults:
+  - override /model: rl-aga
+  - override /env: tsp
+  - override /trainer: default
+
+# Environment configuration
+env:
+  num_loc: 20  # TSP with 20 cities
+  generator_kwargs:
+    dist_fn: uniform  # Uniform distribution of cities
+
+# Model configuration
+model:
+  population_size: 50
+  num_generations: 30
+  crossover_operators: ["order1", "pmx", "edge"]
+  mutation_operators: ["swap", "2opt", "scramble"]
+  crossover_rates: [0.5, 0.7, 0.9]
+  mutation_rates: [0.05, 0.1, 0.2]
+  selection_methods: ["tournament", "roulette", "rank"]
+  diversity_weight: 0.1
+  hidden_dim: 64
+  clip_range: 0.2
+  ppo_epochs: 4
+  mini_batch_size: 32
+  vf_lambda: 0.5
+  entropy_lambda: 0.01
+  optimizer_kwargs:
+    lr: 0.0005
+    weight_decay: 1e-5
+
+# Trainer configuration
+trainer:
+  max_epochs: 10
+  gradient_clip_val: 1.0
+  train_batch_size: 16
+  val_batch_size: 16
+  num_train_instances: 1000
+  num_val_instances: 100
+
+# Logger configuration
+logger:
+  wandb:
+    project: "rl4co"
+    name: "rl-aga-tsp"
+    tags: ["rl-aga", "tsp"]
+
+# Experiment name
+name: "rl-aga-tsp" 

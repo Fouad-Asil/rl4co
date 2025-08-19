@@ -4,6 +4,9 @@ from rl4co.envs.common.base import RL4COEnvBase
 # EDA
 from rl4co.envs.eda import DPPEnv, MDPPEnv
 
+# GA
+from rl4co.envs.ga import GAControllerEnv
+
 # Graph
 from rl4co.envs.graph import FLPEnv, MCPEnv
 
@@ -42,6 +45,7 @@ ENV_REGISTRY = {
     "ffsp": FFSPEnv,
     "jssp": JSSPEnv,
     "fjsp": FJSPEnv,
+    "ga_controller": GAControllerEnv,
     "mdpp": MDPPEnv,
     "mtsp": MTSPEnv,
     "op": OPEnv,
