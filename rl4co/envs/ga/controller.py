@@ -32,9 +32,7 @@ class GAControllerEnv(EnvBase):
         mutation_rates: List of possible mutation rates
         selection_methods: List of selection method names
         diversity_weight: Weight for diversity in the reward function
-        seed: Random seed
     """
-    
     def __init__(
         self,
         env: RL4COEnvBase,
@@ -47,9 +45,12 @@ class GAControllerEnv(EnvBase):
         selection_methods: List[str] = ["tournament", "roulette", "rank"],
         diversity_weight: float = 0.1,
         seed: int = None,
+        cola_enabled: bool = True,
+        cola_delta_f_threshold: float = 0.01,
+        cola_diversity_threshold: float = 0.1,
+        cola_reinject_period: int = 10,
     ):
         super().__init__()
-        
         self.env = env
         self.population_size = population_size
         self.num_generations = num_generations
@@ -59,11 +60,16 @@ class GAControllerEnv(EnvBase):
         self.mutation_rates = mutation_rates
         self.selection_methods = selection_methods
         self.diversity_weight = diversity_weight
-        
+        self.cola_enabled = cola_enabled
+        if self.cola_enabled:
+            self.cola_controller = COLAController(
+                delta_f_threshold=cola_delta_f_threshold,
+                diversity_threshold=cola_diversity_threshold,
+                reinject_period=cola_reinject_period
+            )
         # Set random seed
         if seed is not None:
             self.set_seed(seed)
-        
         # Define action and observation spaces
         self.action_space = spaces.Dict({
             'crossover_op': spaces.Discrete(len(crossover_operators)),
@@ -72,25 +78,31 @@ class GAControllerEnv(EnvBase):
             'mutation_rate': spaces.Discrete(len(mutation_rates)),
             'selection_method': spaces.Discrete(len(selection_methods)),
         })
-        
         # Observation space includes:
         # 1. Best fitness (1)
         # 2. Mean fitness (1)
         # 3. Population diversity (1)
         # 4. Generation index / budget (1)
         # 5. Operator success history (len(crossover_operators) + len(mutation_operators))
-        # 6. Task-specific features (varies by environment)
         obs_dim = 4 + len(crossover_operators) + len(mutation_operators)
-        
         # Add task-specific features based on environment type
         self.task_specific_dim = self._get_task_specific_dim()
         obs_dim += self.task_specific_dim
-        
         self.observation_space = spaces.Box(
             low=-float('inf'), 
             high=float('inf'), 
             shape=(obs_dim,)
         )
+        # Initialize population and other state variables
+        self.population = None
+        self.population_fitness = None
+        self.best_individual = None
+        self.best_fitness = None
+        self.generation = 0
+        self.operator_success = {
+            'crossover': torch.zeros(len(crossover_operators)),
+            'mutation': torch.zeros(len(mutation_operators)),
+        }
         
         # Initialize population and other state variables
         self.population = None
@@ -104,9 +116,7 @@ class GAControllerEnv(EnvBase):
         }
         
     def _get_task_specific_dim(self) -> int:
-        """Get the dimension of task-specific features based on environment type."""
         env_name = self.env.name
-        
         if 'tsp' in env_name or 'vrp' in env_name or 'pdp' in env_name:
             # For routing problems, we include basic stats about the distance matrix
             return 3  # min, mean, max distances
@@ -116,11 +126,9 @@ class GAControllerEnv(EnvBase):
         else:
             # Default for other environments
             return 1  # Just a placeholder feature
-    
+
     def _get_task_specific_features(self, td: TensorDict) -> torch.Tensor:
-        """Extract task-specific features from the environment."""
         env_name = self.env.name
-        
         if 'tsp' in env_name or 'vrp' in env_name or 'pdp' in env_name:
             # For routing problems, extract distance matrix stats
             if 'distance' in td:
@@ -147,16 +155,14 @@ class GAControllerEnv(EnvBase):
         else:
             # Default for other environments
             return torch.zeros(1)
-    
+
     def _make_spec(self, td_params=None):
-        """Make the specifications of the environment."""
         self._observation_spec = self.observation_space
         self._action_spec = self.action_space
         self._reward_spec = spaces.Box(low=-float('inf'), high=float('inf'), shape=(1,))
         self._done_spec = spaces.Box(low=0, high=1, shape=(1,), dtype=bool)
-        
+
     def _initialize_population(self, td: TensorDict) -> Tuple[torch.Tensor, torch.Tensor]:
-        """Initialize the GA population using random solutions or heuristics."""
         batch_size = td.batch_size
         
         # Create a population of random solutions
@@ -185,7 +191,6 @@ class GAControllerEnv(EnvBase):
         return population, population_fitness
     
     def _generate_initial_solution(self, td: TensorDict) -> torch.Tensor:
-        """Generate an initial solution using a simple heuristic."""
         # This is a placeholder - implement a simple heuristic based on the environment
         env_name = self.env.name
         
@@ -197,7 +202,6 @@ class GAControllerEnv(EnvBase):
             return self._random_solution(td)
     
     def _nearest_neighbor_heuristic(self, td: TensorDict) -> torch.Tensor:
-        """Simple nearest neighbor heuristic for TSP."""
         batch_size = td.batch_size[0] if isinstance(td.batch_size, list) else td.batch_size
         
         # Get problem data
@@ -234,7 +238,6 @@ class GAControllerEnv(EnvBase):
             return self._random_solution(td)
     
     def _random_solution(self, td: TensorDict) -> torch.Tensor:
-        """Generate a random solution."""
         # Handle batch_size properly
         if isinstance(td.batch_size, list):
             batch_size = td.batch_size[0]
@@ -260,7 +263,6 @@ class GAControllerEnv(EnvBase):
         return solution
     
     def _calculate_diversity(self, population: torch.Tensor) -> torch.Tensor:
-        """Calculate diversity of the population using mean pairwise Hamming distance."""
         pop_size, seq_len = population.shape[0], population.shape[1]
         
         # For small populations, calculate exact diversity
@@ -295,7 +297,6 @@ class GAControllerEnv(EnvBase):
                        population: torch.Tensor, 
                        fitness: torch.Tensor, 
                        method: str) -> Tuple[torch.Tensor, torch.Tensor]:
-        """Select parents for crossover using the specified selection method."""
         pop_size = population.shape[0]
         
         if method == "tournament":
@@ -347,7 +348,6 @@ class GAControllerEnv(EnvBase):
                   parent1: torch.Tensor, 
                   parent2: torch.Tensor, 
                   operator: str) -> torch.Tensor:
-        """Apply the specified crossover operator to create a child."""
         # Ensure parents are 1D tensors
         if len(parent1.shape) > 1:
             parent1 = parent1.squeeze()
@@ -483,7 +483,6 @@ class GAControllerEnv(EnvBase):
                individual: torch.Tensor, 
                operator: str, 
                rate: float) -> torch.Tensor:
-        """Apply the specified mutation operator with the given rate."""
         seq_len = individual.shape[0]
         mutated = individual.clone()
         
@@ -527,7 +526,6 @@ class GAControllerEnv(EnvBase):
                      population: torch.Tensor, 
                      fitness: torch.Tensor, 
                      action: Dict[str, int]) -> Tuple[torch.Tensor, torch.Tensor]:
-        """Perform one generation of the genetic algorithm with the given parameters."""
         pop_size = population.shape[0]
         
         # Get action parameters
@@ -599,7 +597,6 @@ class GAControllerEnv(EnvBase):
             return torch.tensor(-1e6, dtype=torch.float32)
     
     def _get_observation(self) -> torch.Tensor:
-        """Construct the observation for the RL agent."""
         # Calculate basic statistics
         best_fitness = self.best_fitness
         mean_fitness = self.population_fitness.mean()
@@ -620,11 +617,9 @@ class GAControllerEnv(EnvBase):
         return obs
     
     def reset(self, td: Optional[TensorDict] = None, batch_size=None) -> TensorDict:
-        """Reset the environment for a new episode."""
         return self._reset(td, batch_size)
         
     def _reset(self, td: Optional[TensorDict] = None, batch_size=None) -> TensorDict:
-        """Reset the environment for a new episode."""
         if td is None:
             # Generate a new problem instance if none is provided
             td = self.env.generator(batch_size=batch_size or [1])
@@ -639,6 +634,10 @@ class GAControllerEnv(EnvBase):
         best_idx = torch.argmax(self.population_fitness)
         self.best_individual = self.population[best_idx].clone()
         self.best_fitness = self.population_fitness[best_idx].clone()
+        if self.cola_enabled:
+            self.cola_controller.generation = 0
+            self.cola_controller.last_best_fitness = None
+            self.cola_controller.last_diversity = None
         
         # Reset generation counter and operator success history
         self.generation = 0
@@ -677,6 +676,20 @@ class GAControllerEnv(EnvBase):
         prev_best_fitness = self.best_fitness
         prev_diversity = self._calculate_diversity(self.population)
         
+        # COLA logic: update state, possibly change GA parameters
+        if self.cola_enabled:
+            cola_state, reinject = self.cola_controller.update(self.best_fitness.item(), float(self._calculate_diversity(self.population)))
+            cola_params = self.cola_controller.get_params()
+            crossover_rate_idx = min(range(len(self.crossover_rates)), key=lambda i: abs(self.crossover_rates[i] - cola_params["crossover_rate"]))
+            mutation_rate_idx = min(range(len(self.mutation_rates)), key=lambda i: abs(self.mutation_rates[i] - cola_params["mutation_rate"]))
+            action['crossover_rate'] = crossover_rate_idx
+            action['mutation_rate'] = mutation_rate_idx
+            if reinject:
+                num_reinject = max(1, self.population_size // 10)
+                for i in range(num_reinject):
+                    self.population[i] = self._random_solution(self.current_td)
+                    self.population_fitness[i] = self._evaluate_fitness(self.population[i])
+            log.info(f"COLA State: {cola_state}, Generation: {self.generation}, ΔF: {self.best_fitness.item()}, Diversity: {float(self._calculate_diversity(self.population))}, Params: {cola_params}")
         # Perform one generation of the GA
         self.population, self.population_fitness = self._genetic_step(
             self.population, self.population_fitness, action
@@ -736,8 +749,9 @@ class GAControllerEnv(EnvBase):
             print(f"Mean Fitness: {self.population_fitness.mean().item():.4f}")
             print(f"Diversity: {self._calculate_diversity(self.population).item():.4f}")
             print(f"Best Solution: {self.best_individual}")
+            if self.cola_enabled:
+                print(f"COLA State: {self.cola_controller.state}")
             
     def _set_seed(self, seed):
-        """Set the seed for the environment."""
         torch.manual_seed(seed)
-        np.random.seed(seed) 
+        np.random.seed(seed)
